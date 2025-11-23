@@ -140,10 +140,16 @@ impl SealedInstance for crate::peripherals::RTC {
     #[cfg(all(feature = "low-power", stm32wb))]
     const EXTI_WAKEUP_LINE: usize = 19;
 
+    #[cfg(all(feature = "low-power", stm32wl33))]
+    const EXTI_WAKEUP_LINE: usize = 20;
+
     #[cfg(all(feature = "low-power", any(stm32f4, stm32l4, stm32wb)))]
     type WakeupInterrupt = crate::interrupt::typelevel::RTC_WKUP;
 
     #[cfg(all(feature = "low-power", stm32l0))]
+    type WakeupInterrupt = crate::interrupt::typelevel::RTC;
+
+    #[cfg(all(feature = "low-power", stm32wl33))]
     type WakeupInterrupt = crate::interrupt::typelevel::RTC;
 
     fn read_backup_register(rtc: Rtc, register: usize) -> Option<u32> {

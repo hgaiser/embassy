@@ -1845,15 +1845,11 @@ fn main() {
         flash_regions_table.push(row);
     }
 
-    let gpio_base = METADATA.peripherals.iter().find(|p| p.name == "GPIOA").unwrap().address as u32;
-    let gpio_stride = 0x400;
-
     for pin in METADATA.pins {
         let port_letter = pin.name.chars().nth(1).unwrap();
         let pname = format!("GPIO{}", port_letter);
         let p = METADATA.peripherals.iter().find(|p| p.name == pname).unwrap();
-        assert_eq!(0, (p.address as u32 - gpio_base) % gpio_stride);
-        let port_num = (p.address as u32 - gpio_base) / gpio_stride;
+        let port_num = port_letter as u32 - 'A' as u32;
         let pin_num: u32 = pin.name[2..].parse().unwrap();
 
         pins_table.push(vec![
@@ -2068,20 +2064,26 @@ fn main() {
     // ========
     // Generate gpio_block() function
 
-    let gpio_base = METADATA.peripherals.iter().find(|p| p.name == "GPIOA").unwrap().address as usize;
-    let gpio_stride = 0x400 as usize;
-
+    let mut arms = TokenStream::new();
     for p in METADATA.peripherals {
         if let Some(bi) = &p.registers {
             if bi.kind == "gpio" {
-                assert_eq!(0, (p.address as usize - gpio_base) % gpio_stride);
+                let port_letter = p.name.chars().nth(4).unwrap();
+                let port_num = port_letter as usize - 'A' as usize;
+                let addr = p.address as usize;
+                arms.extend(quote! {
+                    #port_num => unsafe { crate::pac::gpio::Gpio::from_ptr(#addr as _) },
+                });
             }
         }
     }
 
     g.extend(quote!(
         pub fn gpio_block(n: usize) -> crate::pac::gpio::Gpio {
-            unsafe { crate::pac::gpio::Gpio::from_ptr((#gpio_base + #gpio_stride*n) as _) }
+            match n {
+                #arms
+                _ => unreachable!(),
+            }
         }
     ));
 

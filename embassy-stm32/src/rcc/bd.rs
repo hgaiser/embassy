@@ -5,7 +5,18 @@ use core::sync::atomic::{Ordering, compiler_fence};
 use crate::pac::common::{RW, Reg};
 #[cfg(backup_sram)]
 use crate::pac::pwr::vals::Retention;
+#[cfg(not(rcc_wl3))]
 pub use crate::pac::rcc::vals::Rtcsel as RtcClockSource;
+
+#[cfg(rcc_wl3)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RtcClockSource {
+    DISABLE,
+    LSE,
+    LSI,
+    HSI_DIV2048,
+}
+
 use crate::time::Hertz;
 
 #[cfg(any(stm32f0, stm32f1, stm32f3))]
@@ -56,7 +67,7 @@ impl From<LseDrive> for crate::pac::rcc::vals::Lsedrv {
     }
 }
 
-#[cfg(not(any(rtc_v2_l0, rtc_v2_l1, stm32c0, stm32n6)))]
+#[cfg(not(any(rtc_v2_l0, rtc_v2_l1, stm32c0, stm32n6, rcc_wl3)))]
 type Bdcr = crate::pac::rcc::regs::Bdcr;
 #[cfg(any(rtc_v2_l0, rtc_v2_l1))]
 type Bdcr = crate::pac::rcc::regs::Csr;
@@ -81,7 +92,7 @@ fn unlock() {
     while !cr.read().dbp() {}
 }
 
-#[cfg(not(stm32n6))]
+#[cfg(not(any(stm32n6, rcc_wl3)))]
 fn bdcr() -> Reg<Bdcr, RW> {
     #[cfg(any(rtc_v2_l0, rtc_v2_l1))]
     return crate::pac::RCC.csr();
@@ -155,7 +166,7 @@ impl Default for LsConfig {
 }
 
 impl LsConfig {
-    #[cfg(not(stm32n6))]
+    #[cfg(not(any(stm32n6, rcc_wl3)))]
     pub(crate) fn init(&self) -> Option<Hertz> {
         let rtc_clk = match self.rtc {
             RtcClockSource::LSI => {
@@ -377,6 +388,93 @@ impl LsConfig {
         trace!("BDCR configured: {:08x}", bdcr().read().0);
 
         compiler_fence(Ordering::SeqCst);
+
+        rtc_clk
+    }
+
+    #[cfg(rcc_wl3)]
+    pub(crate) fn init(&self) -> Option<Hertz> {
+        let rtc_clk = match self.rtc {
+            RtcClockSource::LSI => {
+                assert!(self.lsi);
+                Some(LSI_FREQ)
+            }
+            RtcClockSource::LSE => Some(self.lse.as_ref().unwrap().frequency),
+            RtcClockSource::DISABLE => None,
+            RtcClockSource::HSI_DIV2048 => Some(Hertz(64_000_000 / 2048)),
+        };
+
+        let (lse_en, lse_byp, lse_drv) = match &self.lse {
+            Some(c) => match c.mode {
+                LseMode::Oscillator(lse_drv) => (true, false, Some(lse_drv)),
+                LseMode::Bypass => (true, true, None),
+            },
+            None => (false, false, None),
+        };
+
+        unlock();
+
+        // LSI
+        if self.lsi {
+            let cr = crate::pac::RCC.cr();
+            cr.modify(|w| w.set_lsion(true));
+            while !cr.read().lsirdy() {}
+        }
+
+        // Check current config
+        let cr = crate::pac::RCC.cr().read();
+        let cfgr = crate::pac::RCC.cfgr().read();
+        let csswcr = crate::pac::RCC.csswcr().read();
+        let apb0enr = crate::pac::RCC.apb0enr().read();
+
+        let mut ok = true;
+        // Check RTCSEL (CLKSLOWSEL)
+        // Note: HSESEL in CFGR is for system clock selection (HSI vs HSE).
+        // CLKSLOWSEL in CFGR is the one that selects the RTC clock source (LSE, LSI, HSI/2048).
+        let target_clkslowsel = match self.rtc {
+            RtcClockSource::DISABLE => crate::pac::rcc::vals::Clkslowsel::DEFAULT,
+            RtcClockSource::LSE => crate::pac::rcc::vals::Clkslowsel::LSE,
+            RtcClockSource::LSI => crate::pac::rcc::vals::Clkslowsel::LSI,
+            RtcClockSource::HSI_DIV2048 => crate::pac::rcc::vals::Clkslowsel::HSI_DIV2048,
+        };
+        ok &= cfgr.clkslowsel() == target_clkslowsel;
+
+        // Check RTCEN
+        ok &= apb0enr.rtcen() == (self.rtc != RtcClockSource::DISABLE);
+
+        // Check LSE
+        ok &= cr.lseon() == lse_en;
+        ok &= cr.lsebyp() == lse_byp;
+        if let Some(lse_drv) = lse_drv {
+            ok &= csswcr.lsedrv() == lse_drv.into();
+        }
+
+        if ok {
+            return rtc_clk;
+        }
+
+        // Configure LSE
+        if lse_en {
+            if let Some(lse_drv) = lse_drv {
+                crate::pac::RCC.csswcr().modify(|w| w.set_lsedrv(lse_drv.into()));
+            }
+            crate::pac::RCC.cr().modify(|w| {
+                w.set_lsebyp(lse_byp);
+                w.set_lseon(true);
+            });
+            while !crate::pac::RCC.cr().read().lserdy() {}
+        } else {
+             crate::pac::RCC.cr().modify(|w| w.set_lseon(false));
+        }
+
+        // Configure RTC
+        if self.rtc != RtcClockSource::DISABLE {
+             crate::pac::RCC.cfgr().modify(|w| w.set_clkslowsel(target_clkslowsel));
+             crate::pac::RCC.apb0enr().modify(|w| w.set_rtcen(true));
+        } else {
+             crate::pac::RCC.apb0enr().modify(|w| w.set_rtcen(false));
+             crate::pac::RCC.cfgr().modify(|w| w.set_clkslowsel(crate::pac::rcc::vals::Clkslowsel::DEFAULT));
+        }
 
         rtc_clk
     }

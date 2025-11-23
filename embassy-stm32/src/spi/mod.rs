@@ -729,7 +729,7 @@ impl<'d> Spi<'d, Async, Master> {
         )
     }
 
-    #[cfg(stm32wl)]
+    #[cfg(all(stm32wl, not(feature = "stm32wl33cc")))]
     /// Useful for on chip peripherals like SUBGHZ which are hardwired.
     pub fn new_subghz<T: Instance>(
         peri: Peri<'d, T>,

@@ -1,15 +1,20 @@
 #[cfg(any(stm32l0, stm32l1))]
 pub use crate::pac::pwr::vals::Vos as VoltageScale;
 use crate::pac::rcc::regs::Cfgr;
-#[cfg(any(stm32wb, stm32wl))]
+#[cfg(any(stm32wb, all(stm32wl, not(rcc_wl3))))]
 pub use crate::pac::rcc::vals::Hsepre as HsePrescaler;
-pub use crate::pac::rcc::vals::{Hpre as AHBPrescaler, Msirange as MSIRange, Ppre as APBPrescaler, Sw as Sysclk};
+#[cfg(not(rcc_wl3))]
+pub use crate::pac::rcc::vals::{Hpre as AHBPrescaler, Msirange as MSIRange, Ppre as APBPrescaler};
+pub use crate::pac::rcc::vals::Sw as Sysclk;
 use crate::pac::{FLASH, RCC};
 use crate::rcc::LSI_FREQ;
 use crate::time::Hertz;
 
 /// HSI speed
+#[cfg(not(rcc_wl3))]
 pub const HSI_FREQ: Hertz = Hertz(16_000_000);
+#[cfg(rcc_wl3)]
+pub const HSI_FREQ: Hertz = Hertz(64_000_000);
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum HseMode {
@@ -26,7 +31,7 @@ pub struct Hse {
     /// HSE mode.
     pub mode: HseMode,
     /// HSE prescaler
-    #[cfg(any(stm32wb, stm32wl))]
+    #[cfg(any(stm32wb, all(stm32wl, not(rcc_wl3))))]
     pub prescaler: HsePrescaler,
 }
 
@@ -34,6 +39,7 @@ pub struct Hse {
 #[derive(Clone, Copy)]
 pub struct Config {
     // base clock sources
+    #[cfg(not(rcc_wl3))]
     pub msi: Option<MSIRange>,
     pub hsi: bool,
     pub hse: Option<Hse>,
@@ -41,6 +47,7 @@ pub struct Config {
     pub hsi48: Option<super::Hsi48Config>,
 
     // pll
+    #[cfg(not(rcc_wl3))]
     pub pll: Option<Pll>,
     #[cfg(any(stm32l4, stm32l5, stm32wb))]
     pub pllsai1: Option<Pll>,
@@ -49,13 +56,15 @@ pub struct Config {
 
     // sysclk, buses.
     pub sys: Sysclk,
+    #[cfg(not(rcc_wl3))]
     pub ahb_pre: AHBPrescaler,
+    #[cfg(not(rcc_wl3))]
     pub apb1_pre: APBPrescaler,
-    #[cfg(not(stm32u0))]
+    #[cfg(all(not(stm32u0), not(rcc_wl3)))]
     pub apb2_pre: APBPrescaler,
-    #[cfg(any(stm32wl5x, stm32wb))]
+    #[cfg(all(any(stm32wl5x, stm32wb), not(rcc_wl3)))]
     pub core2_ahb_pre: AHBPrescaler,
-    #[cfg(any(stm32wl, stm32wb))]
+    #[cfg(all(any(stm32wl, stm32wb), not(rcc_wl3)))]
     pub shared_ahb_pre: AHBPrescaler,
 
     // low speed LSI/LSE/RTC
@@ -73,16 +82,23 @@ impl Config {
         Config {
             hse: None,
             hsi: false,
+            #[cfg(not(rcc_wl3))]
             msi: Some(MSIRange::RANGE4M),
+            #[cfg(not(rcc_wl3))]
             sys: Sysclk::MSI,
+            #[cfg(rcc_wl3)]
+            sys: Sysclk::HSI,
+            #[cfg(not(rcc_wl3))]
             ahb_pre: AHBPrescaler::DIV1,
+            #[cfg(not(rcc_wl3))]
             apb1_pre: APBPrescaler::DIV1,
-            #[cfg(not(stm32u0))]
+            #[cfg(all(not(stm32u0), not(rcc_wl3)))]
             apb2_pre: APBPrescaler::DIV1,
             #[cfg(any(stm32wl5x, stm32wb))]
             core2_ahb_pre: AHBPrescaler::DIV1,
-            #[cfg(any(stm32wl, stm32wb))]
+            #[cfg(all(any(stm32wl, stm32wb), not(rcc_wl3)))]
             shared_ahb_pre: AHBPrescaler::DIV1,
+            #[cfg(not(rcc_wl3))]
             pll: None,
             #[cfg(any(stm32l4, stm32l5, stm32wb))]
             pllsai1: None,
@@ -138,6 +154,7 @@ pub const WPAN_DEFAULT: Config = Config {
     mux: super::mux::ClockMux::default(),
 };
 
+#[cfg(not(rcc_wl3))]
 fn msi_enable(range: MSIRange) {
     #[cfg(any(stm32l4, stm32l5, stm32wb, stm32wl, stm32u0))]
     RCC.cr().modify(|w| {
@@ -153,6 +170,7 @@ fn msi_enable(range: MSIRange) {
     while !RCC.cr().read().msirdy() {}
 }
 
+#[cfg(not(rcc_wl3))]
 pub(crate) unsafe fn init(config: Config) {
     // Switch to MSI to prevent problems with PLL configuration.
     if !RCC.cr().read().msion() {
@@ -288,11 +306,11 @@ pub(crate) unsafe fn init(config: Config) {
     let (pclk1, pclk1_tim) = super::util::calc_pclk(hclk1, config.apb1_pre);
     #[cfg(not(stm32u0))]
     let (pclk2, pclk2_tim) = super::util::calc_pclk(hclk1, config.apb2_pre);
-    #[cfg(any(stm32l4, stm32l5, stm32wlex))]
+    #[cfg(any(stm32l4, stm32l5, stm32wlex, stm32wl33))]
     let hclk2 = hclk1;
     #[cfg(any(stm32wl5x, stm32wb))]
     let hclk2 = sys_clk / config.core2_ahb_pre;
-    #[cfg(any(stm32l4, stm32l5, stm32wlex))]
+    #[cfg(any(stm32l4, stm32l5, stm32wlex, stm32wl33))]
     let hclk3 = hclk1;
     #[cfg(any(stm32wl5x, stm32wb))]
     let hclk3 = sys_clk / config.shared_ahb_pre;
@@ -427,7 +445,7 @@ pub(crate) unsafe fn init(config: Config) {
         pllsai2_p: pllsai2.p,
         #[cfg(any(stm32l47x, stm32l48x, stm32l49x, stm32l4ax, rcc_l4plus, stm32l5))]
         pllsai2_q: pllsai2.q,
-        #[cfg(any(stm32l47x, stm32l48x, stm32l49x, stm32l4ax, rcc_l4plus, stm32l5))]
+        #[cfg(any(stm32l47x, stm32l48x, stm32l4ax, rcc_l4plus, stm32l5))]
         pllsai2_r: pllsai2.r,
 
         #[cfg(dsihost)]
@@ -443,12 +461,84 @@ pub(crate) unsafe fn init(config: Config) {
     );
 }
 
+#[cfg(rcc_wl3)]
+pub(crate) unsafe fn init(config: Config) {
+    let hsi = config.hsi.then(|| {
+        RCC.cfgr().modify(|w| w.set_stophsi(false));
+        while !RCC.cr().read().hsirdy() {}
+        HSI_FREQ
+    });
+
+    let hse = config.hse.map(|hse| {
+        RCC.cr().modify(|w| {
+            // w.set_hsebyppwr(hse.mode == HseMode::Bypass);
+            w.set_hseon(true);
+        });
+        while !RCC.cr().read().hserdy() {}
+        hse.freq
+    });
+
+    let sys_clk = match config.sys {
+        Sysclk::HSE => hse.unwrap(),
+        Sysclk::HSI => hsi.unwrap(),
+        _ => unreachable!(),
+    };
+
+    let hclk1 = sys_clk;
+    let hclk2 = sys_clk;
+    let hclk3 = sys_clk;
+    let pclk1 = sys_clk;
+    let pclk2 = sys_clk;
+    let pclk1_tim = sys_clk;
+    let pclk2_tim = sys_clk;
+    let pclk0 = sys_clk;
+    let pclk0_tim = sys_clk;
+
+    config.mux.init();
+
+    set_clocks!(
+        sys: Some(sys_clk),
+        hclk1: Some(hclk1),
+        hclk2: Some(hclk2),
+        hclk3: Some(hclk3),
+        pclk0: Some(pclk0),
+        pclk0_tim: Some(pclk0_tim),
+        pclk1: Some(pclk1),
+        pclk2: Some(pclk2),
+        pclk1_tim: Some(pclk1_tim),
+        pclk2_tim: Some(pclk2_tim),
+        pclk3: Some(hclk3),
+        hsi: hsi,
+        hse: hse,
+        msi: None,
+        hsi48: None,
+
+        pll1_p: None,
+        pll1_q: None,
+        pll1_r: None,
+
+        pllsai2_p: None,
+        pllsai2_q: None,
+        pllsai2_r: None,
+
+        #[cfg(dsihost)]
+        dsi_phy: None,
+
+        rtc: config.ls.init(),
+        lse: config.ls.lse.map(|l| l.frequency),
+        lsi: config.ls.lsi.then_some(LSI_FREQ),
+
+        sai1_extclk: None,
+        sai2_extclk: None,
+    );
+}
+
 #[cfg(any(stm32l0, stm32l1))]
 fn msirange_to_hertz(range: MSIRange) -> Hertz {
     Hertz(32_768 * (1 << (range as u8 + 1)))
 }
 
-#[cfg(any(stm32l4, stm32l5, stm32wb, stm32wl, stm32u0))]
+#[cfg(all(any(stm32l4, stm32l5, stm32wb, stm32wl, stm32u0), not(rcc_wl3)))]
 fn msirange_to_hertz(range: MSIRange) -> Hertz {
     match range {
         MSIRange::RANGE100K => Hertz(100_000),
@@ -467,6 +557,7 @@ fn msirange_to_hertz(range: MSIRange) -> Hertz {
     }
 }
 
+#[cfg(not(rcc_wl3))]
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum PllInstance {
     Pll,
@@ -476,6 +567,7 @@ enum PllInstance {
     Pllsai2,
 }
 
+#[cfg(not(rcc_wl3))]
 fn pll_enable(instance: PllInstance, enabled: bool) {
     match instance {
         PllInstance::Pll => {
@@ -495,6 +587,7 @@ fn pll_enable(instance: PllInstance, enabled: bool) {
     }
 }
 
+#[cfg(not(rcc_wl3))]
 pub use pll::*;
 
 #[cfg(any(stm32l0, stm32l1))]
@@ -561,7 +654,7 @@ mod pll {
     }
 }
 
-#[cfg(any(stm32l4, stm32l5, stm32wb, stm32wl, stm32u0))]
+#[cfg(all(any(stm32l4, stm32l5, stm32wb, stm32wl, stm32u0), not(rcc_wl3)))]
 mod pll {
     use super::{PllInstance, pll_enable};
     use crate::pac::RCC;
@@ -676,3 +769,25 @@ mod pll {
         PllOutput { p, q, r }
     }
 }
+
+#[cfg(rcc_wl3)]
+impl crate::rcc::SealedRccPeripheral for crate::peripherals::ADC1 {
+    fn frequency() -> Hertz {
+        unsafe { crate::rcc::get_freqs().pclk1.to_hertz().unwrap() }
+    }
+    fn bus_frequency() -> Hertz {
+        unsafe { crate::rcc::get_freqs().pclk1.to_hertz().unwrap() }
+    }
+    const RCC_INFO: crate::rcc::RccInfo = unsafe {
+        crate::rcc::RccInfo::new(
+            Some((14, 4)), // APB1RSTR (56/4), ADCRST (4)
+            (22, 4),       // APB1ENR (88/4), ADCDIGEN (4)
+            None,
+            #[cfg(feature = "low-power")]
+            crate::rcc::StopMode::Stop1,
+        )
+    };
+}
+
+#[cfg(rcc_wl3)]
+impl crate::rcc::RccPeripheral for crate::peripherals::ADC1 {}

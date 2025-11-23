@@ -4,8 +4,10 @@ use embassy_hal_internal::PeripheralType;
 
 use crate::gpio::{AfType, OutputType, Speed};
 use crate::pac::RCC;
-#[cfg(not(any(stm32f1, rcc_f0v1, rcc_f3v1, rcc_f37)))]
+#[cfg(not(any(stm32f1, rcc_f0v1, rcc_f3v1, rcc_f37, rcc_wl3)))]
 pub use crate::pac::rcc::vals::Mcopre as McoPrescaler;
+#[cfg(rcc_wl3)]
+pub use crate::pac::rcc::vals::Ccopre as McoPrescaler;
 #[cfg(not(any(
     rcc_f2,
     rcc_f410,
@@ -83,7 +85,11 @@ macro_rules! impl_peri {
 use self::{McoSource as Mco1Source, McoSource as Mco2Source};
 
 #[cfg(mco)]
+#[cfg(not(rcc_wl3))]
 impl_peri!(MCO, McoSource, set_mcosel, set_mcopre);
+#[cfg(mco)]
+#[cfg(rcc_wl3)]
+impl_peri!(MCO, McoSource, set_mcosel, set_ccopre);
 #[cfg(mco1)]
 impl_peri!(MCO1, Mco1Source, set_mco1sel, set_mco1pre);
 #[cfg(mco2)]

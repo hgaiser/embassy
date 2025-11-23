@@ -14,6 +14,8 @@ const NUM_SEGMENTS: u8 = 52;
 const NUM_SEGMENTS: u8 = 44;
 #[cfg(any(stm32l053, stm32l063, stm32l100))]
 const NUM_SEGMENTS: u8 = 32;
+#[cfg(stm32wl33)]
+const NUM_SEGMENTS: u8 = 16;
 
 /// LCD configuration struct
 #[non_exhaustive]
@@ -256,6 +258,7 @@ impl<'d, T: Instance> Lcd<'d, T> {
         T::regs().cr().modify(|w| {
             #[cfg(lcd_v2)]
             w.set_bufen(config.use_voltage_output_buffer);
+            #[cfg(not(stm32wl33))]
             w.set_mux_seg(config.use_segment_muxing);
             w.set_bias(config.bias as u8);
             w.set_duty(config.duty as u8);

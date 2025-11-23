@@ -1,0 +1,6 @@
+MEMORY
+{
+    /* NOTE 1 K = 1 KiBi = 1024 bytes */
+    FLASH : ORIGIN = 0x10040000, LENGTH = 256K
+    RAM : ORIGIN = 0x20000030, LENGTH = 32720
+}

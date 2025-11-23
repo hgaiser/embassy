@@ -5,7 +5,7 @@ use core::marker::PhantomData;
 
 use crate::dma::ChannelAndRequest;
 use crate::mode::{Async, Blocking, Mode as PeriMode};
-#[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7))]
+#[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_wl3))]
 use crate::pac::dac;
 use crate::rcc::{self, RccPeripheral};
 use crate::{Peri, peripherals};
@@ -16,7 +16,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 pub use tsel::TriggerSel;
 
 /// Operating mode for DAC channel
-#[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7))]
+#[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_wl3))]
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Mode {
@@ -161,7 +161,7 @@ impl<'d, T: Instance, C: Channel> DacChannel<'d, T, C, Async> {
         Self::new_inner(
             peri,
             new_dma!(dma),
-            #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7))]
+            #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_wl3))]
             Mode::NormalExternalBuffered,
         )
     }
@@ -176,7 +176,7 @@ impl<'d, T: Instance, C: Channel> DacChannel<'d, T, C, Async> {
     ///
     /// By default, triggering is disabled, but it can be enabled using
     /// [`DacChannel::set_trigger()`].
-    #[cfg(all(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7), not(any(stm32h56x, stm32h57x))))]
+    #[cfg(all(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_wl3), not(any(stm32h56x, stm32h57x))))]
     pub fn new_internal(peri: Peri<'d, T>, dma: Peri<'d, impl Dma<T, C>>) -> Self {
         Self::new_inner(peri, new_dma!(dma), Mode::NormalInternalUnbuffered)
     }
@@ -191,8 +191,14 @@ impl<'d, T: Instance, C: Channel> DacChannel<'d, T, C, Async> {
     pub async fn write(&mut self, data: ValueArray<'_>, circular: bool) {
         // Enable DAC and DMA
         T::regs().cr().modify(|w| {
+            #[cfg(not(dac_wl3))]
             w.set_en(C::IDX, true);
+            #[cfg(dac_wl3)]
+            w.set_en(true);
+            #[cfg(not(dac_wl3))]
             w.set_dmaen(C::IDX, true);
+            #[cfg(dac_wl3)]
+            w.set_dmaen(true);
         });
 
         let dma = self.dma.as_mut().unwrap();
@@ -206,20 +212,42 @@ impl<'d, T: Instance, C: Channel> DacChannel<'d, T, C, Async> {
 
         // Initiate the correct type of DMA transfer depending on what data is passed
         let tx_f = match data {
-            ValueArray::Bit8(buf) => unsafe { dma.write(buf, T::regs().dhr8r(C::IDX).as_ptr() as *mut u8, tx_options) },
+            ValueArray::Bit8(buf) => unsafe {
+                #[cfg(not(dac_wl3))]
+                let ptr = T::regs().dhr8r(C::IDX).as_ptr() as *mut u8;
+                #[cfg(dac_wl3)]
+                let ptr = T::regs().dhr().as_ptr() as *mut u8;
+                dma.write(buf, ptr, tx_options)
+            },
             ValueArray::Bit12Left(buf) => unsafe {
-                dma.write(buf, T::regs().dhr12l(C::IDX).as_ptr() as *mut u16, tx_options)
+                #[cfg(not(dac_wl3))]
+                let ptr = T::regs().dhr12l(C::IDX).as_ptr() as *mut u16;
+                #[cfg(dac_wl3)]
+                panic!("12-bit mode not supported on dac_wl3");
+                #[cfg(not(dac_wl3))]
+                dma.write(buf, ptr, tx_options)
             },
             ValueArray::Bit12Right(buf) => unsafe {
-                dma.write(buf, T::regs().dhr12r(C::IDX).as_ptr() as *mut u16, tx_options)
+                #[cfg(not(dac_wl3))]
+                let ptr = T::regs().dhr12r(C::IDX).as_ptr() as *mut u16;
+                #[cfg(dac_wl3)]
+                panic!("12-bit mode not supported on dac_wl3");
+                #[cfg(not(dac_wl3))]
+                dma.write(buf, ptr, tx_options)
             },
         };
 
         tx_f.await;
 
         T::regs().cr().modify(|w| {
+            #[cfg(not(dac_wl3))]
             w.set_en(C::IDX, false);
+            #[cfg(dac_wl3)]
+            w.set_en(false);
+            #[cfg(not(dac_wl3))]
             w.set_dmaen(C::IDX, false);
+            #[cfg(dac_wl3)]
+            w.set_dmaen(false);
         });
     }
 }
@@ -238,7 +266,7 @@ impl<'d, T: Instance, C: Channel> DacChannel<'d, T, C, Blocking> {
         Self::new_inner(
             peri,
             None,
-            #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7))]
+            #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_wl3))]
             Mode::NormalExternalBuffered,
         )
     }
@@ -253,7 +281,7 @@ impl<'d, T: Instance, C: Channel> DacChannel<'d, T, C, Blocking> {
     ///
     /// By default, triggering is disabled, but it can be enabled using
     /// [`DacChannel::set_trigger()`].
-    #[cfg(all(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7), not(any(stm32h56x, stm32h57x))))]
+    #[cfg(all(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_wl3), not(any(stm32h56x, stm32h57x))))]
     pub fn new_internal_blocking(peri: Peri<'d, T>) -> Self {
         Self::new_inner(peri, None, Mode::NormalInternalUnbuffered)
     }
@@ -263,7 +291,7 @@ impl<'d, T: Instance, C: Channel, M: PeriMode> DacChannel<'d, T, C, M> {
     fn new_inner(
         _peri: Peri<'d, T>,
         dma: Option<ChannelAndRequest<'d>>,
-        #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7))] mode: Mode,
+        #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_wl3))] mode: Mode,
     ) -> Self {
         rcc::enable_and_reset::<T>();
         let mut dac = Self {
@@ -272,7 +300,7 @@ impl<'d, T: Instance, C: Channel, M: PeriMode> DacChannel<'d, T, C, M> {
         };
         #[cfg(any(dac_v5, dac_v6, dac_v7))]
         dac.set_hfsel();
-        #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7))]
+        #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_wl3))]
         dac.set_mode(mode);
         dac.enable();
         dac
@@ -282,7 +310,10 @@ impl<'d, T: Instance, C: Channel, M: PeriMode> DacChannel<'d, T, C, M> {
     pub fn set_enable(&mut self, on: bool) {
         critical_section::with(|_| {
             T::regs().cr().modify(|reg| {
+                #[cfg(not(dac_wl3))]
                 reg.set_en(C::IDX, on);
+                #[cfg(dac_wl3)]
+                reg.set_en(on);
             });
         });
         let event = if on {
@@ -313,8 +344,14 @@ impl<'d, T: Instance, C: Channel, M: PeriMode> DacChannel<'d, T, C, M> {
     pub fn set_trigger(&mut self, source: TriggerSel) {
         critical_section::with(|_| {
             T::regs().cr().modify(|reg| {
+                #[cfg(not(dac_wl3))]
                 reg.set_en(C::IDX, false);
+                #[cfg(dac_wl3)]
+                reg.set_en(false);
+                #[cfg(not(dac_wl3))]
                 reg.set_tsel(C::IDX, source as u8);
+                #[cfg(dac_wl3)]
+                reg.set_tsel(source as u8);
             });
         });
     }
@@ -323,7 +360,10 @@ impl<'d, T: Instance, C: Channel, M: PeriMode> DacChannel<'d, T, C, M> {
     pub fn set_triggering(&mut self, on: bool) {
         critical_section::with(|_| {
             T::regs().cr().modify(|reg| {
+                #[cfg(not(dac_wl3))]
                 reg.set_ten(C::IDX, on);
+                #[cfg(dac_wl3)]
+                reg.set_ten(on);
             });
         });
     }
@@ -331,19 +371,36 @@ impl<'d, T: Instance, C: Channel, M: PeriMode> DacChannel<'d, T, C, M> {
     /// Software trigger this channel.
     pub fn trigger(&mut self) {
         T::regs().swtrigr().write(|reg| {
+            #[cfg(not(dac_wl3))]
             reg.set_swtrig(C::IDX, true);
+            #[cfg(dac_wl3)]
+            reg.set_swtrig(true);
         });
     }
 
     /// Set mode of this channel.
     ///
     /// This method disables the channel, so you may need to re-enable afterwards.
-    #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7))]
+    #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_wl3))]
     pub fn set_mode(&mut self, mode: Mode) {
         critical_section::with(|_| {
             T::regs().cr().modify(|reg| {
+                #[cfg(not(dac_wl3))]
                 reg.set_en(C::IDX, false);
+                #[cfg(dac_wl3)]
+                reg.set_en(false);
+
+                #[cfg(dac_wl3)]
+                {
+                    let bon = match mode {
+                        Mode::NormalExternalBuffered => true,
+                        Mode::NormalExternalUnbuffered => false,
+                        _ => true,
+                    };
+                    reg.set_bon(bon);
+                }
             });
+            #[cfg(not(dac_wl3))]
             T::regs().mcr().modify(|reg| {
                 reg.set_mode(C::IDX, mode.mode());
             });
@@ -356,15 +413,33 @@ impl<'d, T: Instance, C: Channel, M: PeriMode> DacChannel<'d, T, C, M> {
     /// it will be output after the next trigger.
     pub fn set(&mut self, value: Value) {
         match value {
-            Value::Bit8(v) => T::regs().dhr8r(C::IDX).write(|reg| reg.set_dhr(v)),
-            Value::Bit12Left(v) => T::regs().dhr12l(C::IDX).write(|reg| reg.set_dhr(v)),
-            Value::Bit12Right(v) => T::regs().dhr12r(C::IDX).write(|reg| reg.set_dhr(v)),
+            Value::Bit8(v) => {
+                #[cfg(not(dac_wl3))]
+                T::regs().dhr8r(C::IDX).write(|reg| reg.set_dhr(v));
+                #[cfg(dac_wl3)]
+                T::regs().dhr().write(|reg| reg.set_dhr(v & 0x3F));
+            }
+            Value::Bit12Left(v) => {
+                #[cfg(not(dac_wl3))]
+                T::regs().dhr12l(C::IDX).write(|reg| reg.set_dhr(v));
+                #[cfg(dac_wl3)]
+                panic!("12-bit mode not supported on dac_wl3");
+            }
+            Value::Bit12Right(v) => {
+                #[cfg(not(dac_wl3))]
+                T::regs().dhr12r(C::IDX).write(|reg| reg.set_dhr(v));
+                #[cfg(dac_wl3)]
+                panic!("12-bit mode not supported on dac_wl3");
+            }
         }
     }
 
     /// Read the current output value of the DAC.
     pub fn read(&self) -> u16 {
-        T::regs().dor(C::IDX).read().dor()
+        #[cfg(not(dac_wl3))]
+        return T::regs().dor(C::IDX).read().dor();
+        #[cfg(dac_wl3)]
+        return T::regs().dor().read().dor() as u16;
     }
 
     /// Set HFSEL as appropriate for the current peripheral clock frequency.
@@ -445,7 +520,7 @@ impl<'d, T: Instance> Dac<'d, T, Async> {
             peri,
             new_dma!(dma_ch1),
             new_dma!(dma_ch2),
-            #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7))]
+            #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_wl3))]
             Mode::NormalExternalBuffered,
         )
     }
@@ -485,7 +560,7 @@ impl<'d, T: Instance> Dac<'d, T, Async> {
             peri,
             new_dma!(dma_ch1),
             new_dma!(dma_ch2),
-            #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7))]
+            #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_wl3))]
             Mode::NormalExternalUnbuffered,
         )
     }
@@ -504,7 +579,7 @@ impl<'d, T: Instance> Dac<'d, T, Async> {
     ///
     /// By default, triggering is disabled, but it can be enabled using the `set_trigger()`
     /// method on the underlying channels.
-    #[cfg(all(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7), not(any(stm32h56x, stm32h57x))))]
+    #[cfg(all(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_wl3), not(any(stm32h56x, stm32h57x))))]
     pub fn new_internal(
         peri: Peri<'d, T>,
         dma_ch1: Peri<'d, impl Dma<T, Ch1>>,
@@ -543,7 +618,7 @@ impl<'d, T: Instance> Dac<'d, T, Blocking> {
             peri,
             None,
             None,
-            #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7))]
+            #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_wl3))]
             Mode::NormalExternalBuffered,
         )
     }
@@ -562,7 +637,7 @@ impl<'d, T: Instance> Dac<'d, T, Blocking> {
     ///
     /// By default, triggering is disabled, but it can be enabled using the `set_trigger()`
     /// method on the underlying channels.
-    #[cfg(all(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7), not(any(stm32h56x, stm32h57x))))]
+    #[cfg(all(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_wl3), not(any(stm32h56x, stm32h57x))))]
     pub fn new_internal(peri: Peri<'d, T>) -> Self {
         Self::new_inner(peri, None, None, Mode::NormalInternalUnbuffered)
     }
@@ -573,7 +648,7 @@ impl<'d, T: Instance, M: PeriMode> Dac<'d, T, M> {
         _peri: Peri<'d, T>,
         dma_ch1: Option<ChannelAndRequest<'d>>,
         dma_ch2: Option<ChannelAndRequest<'d>>,
-        #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7))] mode: Mode,
+        #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_wl3))] mode: Mode,
     ) -> Self {
         rcc::enable_and_reset::<T>();
 
@@ -583,7 +658,7 @@ impl<'d, T: Instance, M: PeriMode> Dac<'d, T, M> {
         };
         #[cfg(any(dac_v5, dac_v6, dac_v7))]
         ch1.set_hfsel();
-        #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7))]
+        #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_wl3))]
         ch1.set_mode(mode);
         ch1.enable();
 
@@ -593,7 +668,7 @@ impl<'d, T: Instance, M: PeriMode> Dac<'d, T, M> {
         };
         #[cfg(any(dac_v5, dac_v6, dac_v7))]
         ch2.set_hfsel();
-        #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7))]
+        #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_wl3))]
         ch2.set_mode(mode);
         ch2.enable();
 
@@ -623,18 +698,33 @@ impl<'d, T: Instance, M: PeriMode> Dac<'d, T, M> {
     /// otherwise, they will be output after the next trigger.
     pub fn set(&mut self, values: DualValue) {
         match values {
-            DualValue::Bit8(v1, v2) => T::regs().dhr8rd().write(|reg| {
-                reg.set_dhr(0, v1);
-                reg.set_dhr(1, v2);
-            }),
-            DualValue::Bit12Left(v1, v2) => T::regs().dhr12ld().write(|reg| {
-                reg.set_dhr(0, v1);
-                reg.set_dhr(1, v2);
-            }),
-            DualValue::Bit12Right(v1, v2) => T::regs().dhr12rd().write(|reg| {
-                reg.set_dhr(0, v1);
-                reg.set_dhr(1, v2);
-            }),
+            DualValue::Bit8(v1, v2) => {
+                #[cfg(not(dac_wl3))]
+                T::regs().dhr8rd().write(|reg| {
+                    reg.set_dhr(0, v1);
+                    reg.set_dhr(1, v2);
+                });
+                #[cfg(dac_wl3)]
+                panic!("Dual mode not supported on dac_wl3");
+            }
+            DualValue::Bit12Left(v1, v2) => {
+                #[cfg(not(dac_wl3))]
+                T::regs().dhr12ld().write(|reg| {
+                    reg.set_dhr(0, v1);
+                    reg.set_dhr(1, v2);
+                });
+                #[cfg(dac_wl3)]
+                panic!("Dual mode not supported on dac_wl3");
+            }
+            DualValue::Bit12Right(v1, v2) => {
+                #[cfg(not(dac_wl3))]
+                T::regs().dhr12rd().write(|reg| {
+                    reg.set_dhr(0, v1);
+                    reg.set_dhr(1, v2);
+                });
+                #[cfg(dac_wl3)]
+                panic!("Dual mode not supported on dac_wl3");
+            }
         }
     }
 }
